@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   ShoppingBag,
   Store,
+  Tag,
   Trash2,
   Users,
   UtensilsCrossed,
@@ -47,6 +48,7 @@ import type {
   ConsoleThemeConfig,
   CustomerLoyaltyProgress,
   CustomerReward,
+  Deal,
   DeliveryLocation,
   DineInTable,
   DiscountRule,
@@ -83,6 +85,7 @@ import {
 } from '../lib/api.ts';
 import { BarSeriesChart, PieDonutChart, type ChartSegment } from '../lib/charts.tsx';
 import { applyConsoleThemeToDom, CONSOLE_UI } from '../lib/consoleTheme.ts';
+import { DealsManagerSection } from './DealsManagerSection.tsx';
 import { MonthlyAttendanceGrid } from './MonthlyAttendanceGrid.tsx';
 import { OrderDetailModal, OrderNumberLink } from './OrderDetailModal.tsx';
 import { PosTerminal } from './PosTerminal.tsx';
@@ -189,6 +192,7 @@ interface ManagerWorkspace {
   posCategories?: PosCategory[];
   posMenuItems?: PosMenuItem[];
   posDiscounts?: DiscountRule[];
+  deals?: Deal[];
   deliveryLocations?: DeliveryLocation[];
   riders?: {
     id: string;
@@ -349,6 +353,7 @@ export const ManagerPanel: React.FC<ManagerPanelProps> = ({
   const [testingPrinterId, setTestingPrinterId] = useState<string | null>(null);
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [imageBusyId, setImageBusyId] = useState<string | null>(null);
+  const [menuSubTab, setMenuSubTab] = useState<'items' | 'deals'>('items');
 
   // Staff creation, deletion & granular permissions
   const [staffName, setStaffName] = useState('');
@@ -583,6 +588,7 @@ export const ManagerPanel: React.FC<ManagerPanelProps> = ({
     socket.on('deposit:updated', () => void loadWorkspace());
     socket.on('reservation:updated', () => void loadWorkspace());
     socket.on('pos:menu_updated', () => void loadWorkspace());
+    socket.on('deals:updated', () => void loadWorkspace());
     socket.on('attendance:updated', () => {
       setAttendanceRefreshKey((k) => k + 1);
       void loadWorkspace();
@@ -3569,24 +3575,68 @@ export const ManagerPanel: React.FC<ManagerPanelProps> = ({
             </motion.div>
           )}
 
-          {/* TAB 3: BRANCH MENU */}
+          {/* TAB 3: BRANCH MENU & DEALS */}
           {tab === 'menu' && !isStaff && (
             <motion.div
               key="mgr-menu"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.18 }}
-              className={`${CONSOLE_UI.cardLg} overflow-hidden`}
+              className="space-y-4"
             >
-              <div className="px-4 sm:px-5 py-4 border-b border-[var(--console-glass-border)]">
-                <h2 className="text-sm font-bold text-[var(--console-text)]">
-                  {data.branch.name} Branch Menu Availability, Photos &amp; Pricing
-                </h2>
-                <p className="text-xs text-[var(--console-muted)] mt-0.5">
-                  Upload item photos (JPG, JPEG, PNG, WEBP up to 3 MB), update branch pricing, or
-                  switch availability.
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 bg-[var(--console-sub-surface)] border border-[var(--console-glass-border)] rounded-[14px]">
+                  <button
+                    type="button"
+                    onClick={() => setMenuSubTab('items')}
+                    className={`px-3.5 py-2 rounded-[10px] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      menuSubTab === 'items'
+                        ? 'bg-[var(--console-accent)] text-white shadow-sm'
+                        : 'text-[var(--console-muted)] hover:text-[var(--console-text)]'
+                    }`}
+                  >
+                    <UtensilsCrossed className="w-3.5 h-3.5" />
+                    Branch Menu ({data.menuItems.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMenuSubTab('deals')}
+                    className={`px-3.5 py-2 rounded-[10px] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      menuSubTab === 'deals'
+                        ? 'bg-[var(--console-accent)] text-white shadow-sm'
+                        : 'text-[var(--console-muted)] hover:text-[var(--console-text)]'
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5" />
+                    Deals — Master &amp; POS ({(data.deals || []).length})
+                  </button>
+                </div>
               </div>
+
+              {menuSubTab === 'deals' ? (
+                <DealsManagerSection
+                  branchId={data.branch.id}
+                  branchName={data.branch.name}
+                  posEnabled={Boolean(data.posEnabled)}
+                  deals={data.deals || []}
+                  categories={data.categories}
+                  menuItems={data.menuItems}
+                  posCategories={data.posCategories || []}
+                  posMenuItems={data.posMenuItems || []}
+                  onChanged={loadWorkspace}
+                  onFlash={flash}
+                />
+              ) : (
+                <div className={`${CONSOLE_UI.cardLg} overflow-hidden`}>
+                  <div className="px-4 sm:px-5 py-4 border-b border-[var(--console-glass-border)]">
+                    <h2 className="text-sm font-bold text-[var(--console-text)]">
+                      {data.branch.name} Branch Menu Availability, Photos &amp; Pricing
+                    </h2>
+                    <p className="text-xs text-[var(--console-muted)] mt-0.5">
+                      Upload item photos (JPG, JPEG, PNG, WEBP up to 3 MB), update branch pricing, or
+                      switch availability.
+                    </p>
+                  </div>
 
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -3757,6 +3807,8 @@ export const ManagerPanel: React.FC<ManagerPanelProps> = ({
                   );
                 })}
               </div>
+                </div>
+              )}
             </motion.div>
           )}
 

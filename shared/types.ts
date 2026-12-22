@@ -277,20 +277,29 @@ export interface DealItemRef {
   unitPrice: number;
 }
 
+export type DealTarget = 'master' | 'pos' | 'both';
+
 export interface Deal {
   id: string;
   restaurantId: string;
   branchId?: string;
+  target?: DealTarget;
   title: string;
   description: string;
   price: number;
   originalPrice?: number;
   imageUrl?: string;
   categoryId?: string;
+  posCategoryId?: string;
+  masterItemId?: string;
+  posItemId?: string;
   items: DealItemRef[];
   active: boolean;
   startDate?: string;
   endDate?: string;
+  createdByUserId?: string;
+  createdByName?: string;
+  createdByRole?: UserRole;
   createdAt: string;
   updatedAt: string;
 }
@@ -501,6 +510,7 @@ export interface MenuItem {
   variations: ItemVariation[];
   addonGroupIds: string[];
   popular: boolean;
+  dealId?: string;
   imageUrl?: string; // uploaded JPG/JPEG/PNG/WEBP stored on server
   artType:
     | 'seekh_kebab'
@@ -547,6 +557,7 @@ export interface PosMenuItem {
   description?: string;
   basePrice: number;
   variations: ItemVariation[];
+  dealId?: string;
   active: boolean;
   createdAt: string;
 }

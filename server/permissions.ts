@@ -54,6 +54,7 @@ export type PermissionAction =
   | 'pos:use'
   | 'pos:refund'
   | 'pos:manage_menu'
+  | 'deals:manage'
   | 'riders:manage';
 
 export const SUPER_ADMIN_MODULES: {
@@ -153,6 +154,7 @@ const ROLE_MATRIX: Record<UserRole, Set<PermissionAction>> = {
     'loyalty:manage',
     'loyalty:view',
     'pos:manage_menu',
+    'deals:manage',
   ]),
   manager: new Set<PermissionAction>([
     'menu:image:manage',
@@ -169,6 +171,7 @@ const ROLE_MATRIX: Record<UserRole, Set<PermissionAction>> = {
     'order:print',
     'pos:use',
     'pos:refund',
+    'deals:manage',
     'riders:manage',
   ]),
   staff: new Set<PermissionAction>([

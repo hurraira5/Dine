@@ -36,6 +36,7 @@ import type {
   CheckoutAuthMode,
   CustomerLoyaltyProgress,
   CustomerReward,
+  Deal,
   DeliveryLocation,
   DineInTable,
   LoyaltyCampaign,
@@ -135,6 +136,7 @@ interface StorefrontResponse {
   menuItems: MenuItem[];
   branchMenuOverrides: BranchMenuOverride[];
   activePromos: ActivePromo[];
+  deals?: Deal[];
 }
 
 interface DineInFeedResponse {
@@ -1068,8 +1070,24 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
     );
   }
 
-  const { restaurant, branches, deliveryLocations, categories, addonGroups, menuItems, activePromos } =
-    store;
+  const {
+    restaurant,
+    branches,
+    deliveryLocations,
+    categories,
+    addonGroups,
+    menuItems,
+    activePromos,
+    deals: rawDeals = [],
+  } = store;
+  const dealById = new Map<string, Deal>(rawDeals.map((d) => [d.id, d]));
+  const visibleMenuItems = menuItems.filter((m) => {
+    if (!m.dealId) return true;
+    const d = dealById.get(m.dealId);
+    if (!d || !d.active) return false;
+    if (d.branchId && currentBranch && d.branchId !== currentBranch.id) return false;
+    return true;
+  });
   const menuLayout: 'grid' | 'list' = restaurant.menuLayout === 'list' ? 'list' : 'grid';
   const primaryColor = restaurant.theme.primaryColor || '#b91c1c';
   const accentColor = restaurant.theme.accentColor || '#18181b';
@@ -1098,15 +1116,18 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
 
   const normalizedSearch = searchQuery.trim().toLowerCase();
   const filteredItems = normalizedSearch
-    ? menuItems.filter(
+    ? visibleMenuItems.filter(
         (m) =>
           m.name.toLowerCase().includes(normalizedSearch) ||
           m.description.toLowerCase().includes(normalizedSearch)
       )
-    : menuItems;
+    : visibleMenuItems;
+  const visibleCategories = categories.filter((cat) =>
+    visibleMenuItems.some((m) => m.categoryId === cat.id)
+  );
 
   const popularItems = filteredItems.filter((m) => m.popular);
-  const upsellItems = menuItems
+  const upsellItems = visibleMenuItems
     .filter((m) => !isItemSoldOut(m) && m.variations.length === 0 && !cart.some((c) => c.itemId === m.id))
     .slice(0, 6);
 
@@ -2016,7 +2037,7 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
           {/* Category Strip + Search Bar */}
           <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-6">
             <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-2">
-              {categories.map((cat) => (
+              {visibleCategories.map((cat) => (
                 <a
                   key={cat.id}
                   href={`#cat-${cat.id}`}
@@ -2054,7 +2075,7 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
           {/* Sticky Category Navigation */}
           <nav className="sticky top-16 z-20 bg-white/95 backdrop-blur border-b border-slate-200 mt-6">
             <div className="max-w-6xl mx-auto px-4 sm:px-6 flex items-center gap-6 overflow-x-auto no-scrollbar h-12">
-              {categories.map((cat) => {
+              {visibleCategories.map((cat) => {
                 const isActive = activeCategoryId === cat.id;
                 return (
                   <a
@@ -2258,6 +2279,13 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
                     {catItems.map((item) => {
                       const soldOut = isItemSoldOut(item);
                       const { price, isFrom } = getDisplayPrice(item);
+                      const linkedDeal = item.dealId ? dealById.get(item.dealId) : undefined;
+                      const dealOriginalPrice =
+                        linkedDeal &&
+                        typeof linkedDeal.originalPrice === 'number' &&
+                        linkedDeal.originalPrice > price
+                          ? linkedDeal.originalPrice
+                          : undefined;
                       const simpleKey = `${item.id}::`;
                       const inCartQty = cart.find((c) => c.key === simpleKey)?.quantity || 0;
                       const isSimple =
@@ -2328,6 +2356,14 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
                               }`}
                             >
                               <ItemVisual item={item} primaryColor={primaryColor} />
+                              {item.dealId && !soldOut && (
+                                <span
+                                  className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide text-white"
+                                  style={{ backgroundColor: primaryColor }}
+                                >
+                                  Deal
+                                </span>
+                              )}
                               {soldOut && (
                                 <div className="absolute inset-0 bg-slate-950/65 flex items-center justify-center">
                                   <span className="text-[10px] font-semibold text-white tracking-wide uppercase">
@@ -2346,8 +2382,15 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
                                   : item.description}
                               </p>
                               <div className="mt-2.5 flex items-center justify-between gap-3">
-                                <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
-                                  {isFrom ? `From ${formatPKR(price)}` : formatPKR(price)}
+                                <div className="flex items-baseline gap-1.5">
+                                  <span className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                                    {isFrom ? `From ${formatPKR(price)}` : formatPKR(price)}
+                                  </span>
+                                  {dealOriginalPrice && (
+                                    <span className="text-[11px] font-mono line-through text-slate-400">
+                                      {formatPKR(dealOriginalPrice)}
+                                    </span>
+                                  )}
                                 </div>
                                 {qtyControl}
                               </div>
@@ -2376,6 +2419,14 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
                             }
                           >
                             <ItemVisual item={item} primaryColor={primaryColor} naturalFit />
+                            {item.dealId && !soldOut && (
+                              <span
+                                className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide text-white shadow-sm"
+                                style={{ backgroundColor: primaryColor }}
+                              >
+                                Deal
+                              </span>
+                            )}
                             {soldOut && (
                               <div className="absolute inset-0 bg-slate-950/65 flex items-center justify-center">
                                 <span className="text-xs font-semibold text-white tracking-wide uppercase">
@@ -2394,8 +2445,15 @@ export const CustomerStorefront: React.FC<CustomerStorefrontProps> = ({
                                 : item.description}
                             </p>
                             <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                              <div className="text-sm font-bold font-mono tabular-nums text-slate-900">
-                                {isFrom ? `From ${formatPKR(price)}` : formatPKR(price)}
+                              <div className="flex items-baseline gap-1.5 min-w-0">
+                                <span className="text-sm font-bold font-mono tabular-nums text-slate-900">
+                                  {isFrom ? `From ${formatPKR(price)}` : formatPKR(price)}
+                                </span>
+                                {dealOriginalPrice && (
+                                  <span className="text-[11px] font-mono line-through text-slate-400">
+                                    {formatPKR(dealOriginalPrice)}
+                                  </span>
+                                )}
                               </div>
                               {qtyControl}
                             </div>

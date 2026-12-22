@@ -528,8 +528,15 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                     }`}
                   >
                     <div>
-                      <div className="text-[11px] text-[var(--console-muted)] mb-1">
-                        {catName}
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[11px] text-[var(--console-muted)]">
+                          {catName}
+                        </span>
+                        {item.dealId && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-[var(--console-accent-soft)] text-[var(--console-accent)]">
+                            Deal
+                          </span>
+                        )}
                       </div>
                       <h4 className="text-sm font-semibold text-[var(--console-text)] leading-snug">
                         {item.name}

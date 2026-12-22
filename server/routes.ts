@@ -92,6 +92,8 @@ import type {
   BranchShiftSession,
   CashDepositEntry,
   ConsoleThemeConfig,
+  Deal,
+  DealTarget,
   DeliveryLocation,
   DomainRecord,
   EmployeeDesignation,
@@ -100,6 +102,7 @@ import type {
   LoyaltyCampaign,
   MaintenanceInfo,
   MaintenanceScheduleConfig,
+  MenuItem,
   Order,
   OrderDetailPayload,
   OrderStatus,
@@ -832,7 +835,12 @@ export function createApiRouter(io: SocketIOServer): express.Router {
       menuItems,
       branchMenuOverrides,
       activePromos,
-      deals: db.state.deals.filter((d) => d.restaurantId === restaurant.id && d.active),
+      deals: db.state.deals.filter((d) => {
+        if (d.restaurantId !== restaurant.id || !d.active) return false;
+        if (d.startDate && today.dateStr < d.startDate.slice(0, 10)) return false;
+        if (d.endDate && today.dateStr > d.endDate.slice(0, 10)) return false;
+        return true;
+      }),
     };
     await cacheStore.setJson('public', `store:${slug}`, storePayload, 20);
     res.json(storePayload);
@@ -1188,6 +1196,18 @@ export function createApiRouter(io: SocketIOServer): express.Router {
         )
       : undefined;
 
+    const quoteDateStr = getPakistanNow().dateStr;
+    const eligibleMenuItems = db.state.menuItems.filter((m) => {
+      if (m.restaurantId !== restaurant.id) return false;
+      if (!m.dealId) return true;
+      const deal = db.state.deals.find((d) => d.id === m.dealId && d.restaurantId === restaurant.id);
+      if (!deal || !deal.active) return false;
+      if (deal.branchId && deal.branchId !== branch.id) return false;
+      if (deal.startDate && quoteDateStr < deal.startDate.slice(0, 10)) return false;
+      if (deal.endDate && quoteDateStr > deal.endDate.slice(0, 10)) return false;
+      return true;
+    });
+
     try {
       const totals = calculateOrderTotalsServer({
         restaurant,
@@ -1197,7 +1217,7 @@ export function createApiRouter(io: SocketIOServer): express.Router {
         paymentMethod: parsed.data.paymentMethod,
         deliveryLocation: deliveryLoc,
         itemsInput: parsed.data.items,
-        menuItems: db.state.menuItems,
+        menuItems: eligibleMenuItems,
         addonGroups: db.state.addonGroups,
         branchOverrides: db.state.branchMenuOverrides,
         discounts: db.state.discounts,
@@ -1437,6 +1457,18 @@ export function createApiRouter(io: SocketIOServer): express.Router {
           ? data.paymentChannel
           : 'card';
 
+    const orderDateStr = getPakistanNow().dateStr;
+    const eligibleMenuItems = db.state.menuItems.filter((m) => {
+      if (m.restaurantId !== restaurant.id) return false;
+      if (!m.dealId) return true;
+      const deal = db.state.deals.find((d) => d.id === m.dealId && d.restaurantId === restaurant.id);
+      if (!deal || !deal.active) return false;
+      if (deal.branchId && deal.branchId !== branch.id) return false;
+      if (deal.startDate && orderDateStr < deal.startDate.slice(0, 10)) return false;
+      if (deal.endDate && orderDateStr > deal.endDate.slice(0, 10)) return false;
+      return true;
+    });
+
     let totals;
     try {
       totals = calculateOrderTotalsServer({
@@ -1447,7 +1479,7 @@ export function createApiRouter(io: SocketIOServer): express.Router {
         paymentMethod: data.paymentMethod,
         deliveryLocation: deliveryLocationObj,
         itemsInput: data.items,
-        menuItems: db.state.menuItems,
+        menuItems: eligibleMenuItems,
         addonGroups: db.state.addonGroups,
         branchOverrides: db.state.branchMenuOverrides,
         discounts: db.state.discounts,
@@ -7679,7 +7711,271 @@ export function createApiRouter(io: SocketIOServer): express.Router {
     res.json({ ok: true, removedItemsCount: orphanItems.length });
   });
 
-  // --- Deals Management API ---
+  // --- Deals Management Helpers & API (Master Menu + POS Menu) ---
+  function isDealActiveOnDate(deal: Deal, dateStr = getPakistanNow().dateStr): boolean {
+    if (!deal.active) return false;
+    if (deal.startDate && dateStr < deal.startDate.slice(0, 10)) return false;
+    if (deal.endDate && dateStr > deal.endDate.slice(0, 10)) return false;
+    return true;
+  }
+
+  function buildDealDescription(deal: Pick<Deal, 'description' | 'items'>): string {
+    const clean = (deal.description || '').trim();
+    if (clean) return clean;
+    if (deal.items.length === 0) return 'Special bundle deal';
+    return deal.items.map((it) => `${it.quantity}× ${it.name}`).join(', ');
+  }
+
+  function ensureMasterDealsCategory(restId: string): string {
+    const existing = db.state.categories.find(
+      (c) => c.restaurantId === restId && c.name.trim().toLowerCase() === 'deals'
+    );
+    if (existing) return existing.id;
+    const count = db.state.categories.filter((c) => c.restaurantId === restId).length;
+    const created = {
+      id: generateId('cat'),
+      restaurantId: restId,
+      name: 'Deals',
+      description: 'Special combo meals and limited-time value deals.',
+      bannerArt: 'bbq' as const,
+      sortOrder: count + 1,
+    };
+    db.state.categories.push(created);
+    return created.id;
+  }
+
+  function ensurePosDealsCategory(restId: string): string {
+    const existing = db.state.posCategories.find(
+      (c) => c.restaurantId === restId && c.name.trim().toLowerCase() === 'deals'
+    );
+    if (existing) {
+      if (!existing.active) existing.active = true;
+      return existing.id;
+    }
+    const count = db.state.posCategories.filter((c) => c.restaurantId === restId).length;
+    const created: PosCategory = {
+      id: generateId('poscat'),
+      restaurantId: restId,
+      name: 'Deals',
+      description: 'In-store combo deals and value bundles.',
+      sortOrder: count + 1,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    db.state.posCategories.push(created);
+    return created.id;
+  }
+
+  function removeDealMasterItem(deal: Deal, restId: string): void {
+    const targetIds = new Set<string>();
+    if (deal.masterItemId) targetIds.add(deal.masterItemId);
+    for (const m of db.state.menuItems) {
+      if (m.restaurantId === restId && m.dealId === deal.id) targetIds.add(m.id);
+    }
+    if (targetIds.size > 0) {
+      db.state.menuItems = db.state.menuItems.filter((m) => !targetIds.has(m.id));
+      db.state.branchMenuOverrides = db.state.branchMenuOverrides.filter(
+        (o) => !targetIds.has(o.itemId)
+      );
+    }
+    deal.masterItemId = undefined;
+  }
+
+  function removeDealPosItem(deal: Deal, restId: string): void {
+    const targetIds = new Set<string>();
+    if (deal.posItemId) targetIds.add(deal.posItemId);
+    for (const m of db.state.posMenuItems) {
+      if (m.restaurantId === restId && m.dealId === deal.id) targetIds.add(m.id);
+    }
+    if (targetIds.size > 0) {
+      db.state.posMenuItems = db.state.posMenuItems.filter((m) => !targetIds.has(m.id));
+    }
+    deal.posItemId = undefined;
+  }
+
+  function safeDeleteDealImageIfUnused(imageUrl: string | undefined, excludeDealId?: string): void {
+    if (!imageUrl) return;
+    const usedByDeal = db.state.deals.some(
+      (d) => d.id !== excludeDealId && d.imageUrl === imageUrl
+    );
+    const usedByItem = db.state.menuItems.some((m) => m.imageUrl === imageUrl);
+    if (!usedByDeal && !usedByItem) {
+      deleteUploadedFileByUrl(imageUrl);
+    }
+  }
+
+  function syncDealLinkedItems(deal: Deal, restId: string): void {
+    const target: DealTarget = deal.target || 'both';
+    const shouldSyncMaster = target === 'master' || target === 'both';
+    const shouldSyncPos = target === 'pos' || target === 'both';
+    const desc = buildDealDescription(deal);
+    const nowIso = new Date().toISOString();
+    const roundedPrice = Math.round(deal.price);
+    const isActive = isDealActiveOnDate(deal);
+
+    if (shouldSyncMaster) {
+      const validCat = deal.categoryId
+        ? db.state.categories.find((c) => c.id === deal.categoryId && c.restaurantId === restId)
+        : undefined;
+      const catId = validCat ? validCat.id : ensureMasterDealsCategory(restId);
+      deal.categoryId = catId;
+
+      let masterItem: MenuItem | undefined = deal.masterItemId
+        ? db.state.menuItems.find((m) => m.id === deal.masterItemId && m.restaurantId === restId)
+        : undefined;
+      if (!masterItem) {
+        masterItem = db.state.menuItems.find(
+          (m) => m.restaurantId === restId && m.dealId === deal.id
+        );
+      }
+
+      if (masterItem) {
+        masterItem.categoryId = catId;
+        masterItem.name = deal.title;
+        masterItem.description = desc;
+        masterItem.basePrice = roundedPrice;
+        masterItem.imageUrl = deal.imageUrl || undefined;
+        masterItem.dealId = deal.id;
+      } else {
+        masterItem = {
+          id: generateId('item'),
+          restaurantId: restId,
+          categoryId: catId,
+          name: deal.title,
+          description: desc,
+          basePrice: roundedPrice,
+          variations: [],
+          addonGroupIds: [],
+          popular: false,
+          dealId: deal.id,
+          imageUrl: deal.imageUrl || undefined,
+          artType: 'smash_burger',
+          createdAt: nowIso,
+        };
+        db.state.menuItems.push(masterItem);
+      }
+      deal.masterItemId = masterItem.id;
+
+      // Sync branch-level availability overrides so branch-scoped deals stay isolated
+      const restBranches = db.state.branches.filter((b) => b.restaurantId === restId);
+      for (const br of restBranches) {
+        const shouldBeAvailable =
+          isActive && (!deal.branchId || deal.branchId === br.id);
+        let ov = db.state.branchMenuOverrides.find(
+          (o) => o.branchId === br.id && o.itemId === masterItem!.id
+        );
+        if (shouldBeAvailable) {
+          if (ov) {
+            ov.availability = 'available';
+            ov.offUntilDate = undefined;
+          }
+        } else {
+          if (!ov) {
+            ov = {
+              branchId: br.id,
+              itemId: masterItem.id,
+              availability: 'off_indefinite',
+            };
+            db.state.branchMenuOverrides.push(ov);
+          } else {
+            ov.availability = 'off_indefinite';
+            ov.offUntilDate = undefined;
+          }
+        }
+      }
+    } else {
+      removeDealMasterItem(deal, restId);
+    }
+
+    if (shouldSyncPos) {
+      const validPosCat = deal.posCategoryId
+        ? db.state.posCategories.find((c) => c.id === deal.posCategoryId && c.restaurantId === restId)
+        : undefined;
+      const posCatId = validPosCat ? validPosCat.id : ensurePosDealsCategory(restId);
+      deal.posCategoryId = posCatId;
+
+      let posItem: PosMenuItem | undefined = deal.posItemId
+        ? db.state.posMenuItems.find((m) => m.id === deal.posItemId && m.restaurantId === restId)
+        : undefined;
+      if (!posItem) {
+        posItem = db.state.posMenuItems.find(
+          (m) => m.restaurantId === restId && m.dealId === deal.id
+        );
+      }
+
+      if (posItem) {
+        posItem.categoryId = posCatId;
+        posItem.name = deal.title;
+        posItem.description = desc;
+        posItem.basePrice = roundedPrice;
+        posItem.active = deal.active;
+        posItem.dealId = deal.id;
+      } else {
+        posItem = {
+          id: generateId('positem'),
+          restaurantId: restId,
+          categoryId: posCatId,
+          name: deal.title,
+          description: desc,
+          basePrice: roundedPrice,
+          variations: [],
+          dealId: deal.id,
+          active: deal.active,
+          createdAt: nowIso,
+        };
+        db.state.posMenuItems.push(posItem);
+      }
+      deal.posItemId = posItem.id;
+    } else {
+      removeDealPosItem(deal, restId);
+    }
+  }
+
+  function removeDealLinkedItems(deal: Deal, restId: string): void {
+    removeDealMasterItem(deal, restId);
+    removeDealPosItem(deal, restId);
+    safeDeleteDealImageIfUnused(deal.imageUrl, deal.id);
+  }
+
+  function getEligiblePosMenuItemsForBranch(restId: string, branchId: string): PosMenuItem[] {
+    const todayStr = getPakistanNow().dateStr;
+    return db.state.posMenuItems.filter((m) => {
+      if (m.restaurantId !== restId || !m.active) return false;
+      if (!m.dealId) return true;
+      const deal = db.state.deals.find((d) => d.id === m.dealId && d.restaurantId === restId);
+      if (!deal) return false;
+      if (!isDealActiveOnDate(deal, todayStr)) return false;
+      if (deal.branchId && deal.branchId !== branchId) return false;
+      return true;
+    });
+  }
+
+  const dealPayloadSchema = z.object({
+    id: z.string().optional(),
+    branchId: z.string().optional(),
+    target: z.enum(['master', 'pos', 'both']).default('both'),
+    title: z.string().trim().min(2).max(100),
+    description: z.string().max(500).default(''),
+    price: z.number().min(0).max(500000),
+    originalPrice: z.number().min(0).max(1000000).optional(),
+    imageUrl: z.string().max(500).optional(),
+    categoryId: z.string().optional(),
+    posCategoryId: z.string().optional(),
+    items: z
+      .array(
+        z.object({
+          itemId: z.string().min(1),
+          name: z.string().trim().min(1).max(120),
+          quantity: z.number().int().min(1).max(99),
+          unitPrice: z.number().min(0).max(500000),
+        })
+      )
+      .default([]),
+    active: z.boolean().default(true),
+    startDate: z.string().optional(),
+    endDate: z.string().optional(),
+  });
+
   router.get('/boss/deals', requireAuth(['boss']), (req: AuthedRequest, res) => {
     const restId = req.user!.restaurantId!;
     const deals = db.state.deals.filter((d) => d.restaurantId === restId);
@@ -7689,33 +7985,16 @@ export function createApiRouter(io: SocketIOServer): express.Router {
   router.post('/boss/deals', requireAuth(['boss']), (req: AuthedRequest, res) => {
     const user = req.user!;
     const restId = user.restaurantId!;
-    const schema = z.object({
-      id: z.string().optional(),
-      branchId: z.string().optional(),
-      title: z.string().trim().min(2).max(100),
-      description: z.string().max(500).default(''),
-      price: z.number().min(0),
-      originalPrice: z.number().min(0).optional(),
-      imageUrl: z.string().optional(),
-      categoryId: z.string().optional(),
-      items: z.array(
-        z.object({
-          itemId: z.string(),
-          name: z.string(),
-          quantity: z.number().min(1),
-          unitPrice: z.number().min(0),
-        })
-      ),
-      active: z.boolean().default(true),
-      startDate: z.string().optional(),
-      endDate: z.string().optional(),
-    });
-    const parsed = schema.safeParse(req.body);
+    const parsed = dealPayloadSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid deal data.' });
       return;
     }
     const data = parsed.data;
+    if (data.imageUrl && !isValidTenantMenuImage(restId, data.imageUrl)) {
+      res.status(400).json({ error: 'Invalid uploaded image reference for this restaurant.' });
+      return;
+    }
     const nowIso = new Date().toISOString();
     if (data.id) {
       const existing = db.state.deals.find((d) => d.id === data.id && d.restaurantId === restId);
@@ -7723,40 +8002,59 @@ export function createApiRouter(io: SocketIOServer): express.Router {
         res.status(404).json({ error: 'Deal not found.' });
         return;
       }
+      const prevImageUrl = existing.imageUrl;
+      existing.target = data.target;
       existing.title = data.title;
       existing.description = data.description;
-      existing.price = data.price;
-      existing.originalPrice = data.originalPrice;
-      existing.imageUrl = data.imageUrl;
-      existing.categoryId = data.categoryId;
-      existing.branchId = data.branchId;
+      existing.price = Math.round(data.price);
+      existing.originalPrice =
+        data.originalPrice !== undefined ? Math.round(data.originalPrice) : undefined;
+      existing.imageUrl = data.imageUrl || undefined;
+      existing.categoryId = data.categoryId || undefined;
+      existing.posCategoryId = data.posCategoryId || undefined;
+      existing.branchId = data.branchId || undefined;
       existing.items = data.items;
       existing.active = data.active;
-      existing.startDate = data.startDate;
-      existing.endDate = data.endDate;
+      existing.startDate = data.startDate || undefined;
+      existing.endDate = data.endDate || undefined;
       existing.updatedAt = nowIso;
+      syncDealLinkedItems(existing, restId);
+      if (prevImageUrl && prevImageUrl !== existing.imageUrl) {
+        safeDeleteDealImageIfUnused(prevImageUrl, existing.id);
+      }
       db.save();
+      io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+      io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
       res.json({ deal: existing });
     } else {
-      const newDeal = {
+      const newDeal: Deal = {
         id: generateId('deal'),
         restaurantId: restId,
-        branchId: data.branchId,
+        branchId: data.branchId || undefined,
+        target: data.target,
         title: data.title,
         description: data.description,
-        price: data.price,
-        originalPrice: data.originalPrice,
-        imageUrl: data.imageUrl,
-        categoryId: data.categoryId,
+        price: Math.round(data.price),
+        originalPrice:
+          data.originalPrice !== undefined ? Math.round(data.originalPrice) : undefined,
+        imageUrl: data.imageUrl || undefined,
+        categoryId: data.categoryId || undefined,
+        posCategoryId: data.posCategoryId || undefined,
         items: data.items,
         active: data.active,
-        startDate: data.startDate,
-        endDate: data.endDate,
+        startDate: data.startDate || undefined,
+        endDate: data.endDate || undefined,
+        createdByUserId: user.id,
+        createdByName: user.name,
+        createdByRole: user.role,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
       db.state.deals.push(newDeal);
+      syncDealLinkedItems(newDeal, restId);
       db.save();
+      io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+      io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
       res.status(201).json({ deal: newDeal });
     }
   });
@@ -7769,8 +8067,10 @@ export function createApiRouter(io: SocketIOServer): express.Router {
       return;
     }
     const [removed] = db.state.deals.splice(idx, 1);
-    if (removed.imageUrl) deleteUploadedFileByUrl(removed.imageUrl);
+    removeDealLinkedItems(removed, restId);
     db.save();
+    io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+    io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
     res.json({ ok: true });
   });
 
@@ -9145,8 +9445,13 @@ export function createApiRouter(io: SocketIOServer): express.Router {
           .sort((a, b) => a.sortOrder - b.sortOrder)
       : [];
     const posMenuItems = posEnabled
-      ? db.state.posMenuItems.filter((m) => m.restaurantId === restaurant.id && m.active)
+      ? getEligiblePosMenuItemsForBranch(restaurant.id, branch.id)
       : [];
+    const visibleDeals = db.state.deals.filter(
+      (d) =>
+        d.restaurantId === restaurant.id &&
+        (!d.branchId || d.branchId === branch.id)
+    );
     const posDiscounts = posEnabled
       ? db.state.discounts.filter(
           (d) =>
@@ -9205,6 +9510,7 @@ export function createApiRouter(io: SocketIOServer): express.Router {
       posCategories,
       posMenuItems,
       posDiscounts,
+      deals: visibleDeals,
       deliveryLocations,
       riders,
       designations,
@@ -9316,7 +9622,7 @@ export function createApiRouter(io: SocketIOServer): express.Router {
           deliveryLocation,
           itemsInput: items.map((i) => ({ ...i, addonIds: [] })),
           menuItems: [],
-          posMenuItems: db.state.posMenuItems,
+          posMenuItems: getEligiblePosMenuItemsForBranch(restaurant.id, branch.id),
           addonGroups: [],
           branchOverrides: [],
           discounts: db.state.discounts,
@@ -9464,7 +9770,7 @@ export function createApiRouter(io: SocketIOServer): express.Router {
           deliveryLocation,
           itemsInput: items.map((i) => ({ ...i, addonIds: [] })),
           menuItems: [],
-          posMenuItems: db.state.posMenuItems,
+          posMenuItems: getEligiblePosMenuItemsForBranch(restaurant.id, branch.id),
           addonGroups: [],
           branchOverrides: [],
           discounts: db.state.discounts,
@@ -10939,6 +11245,294 @@ export function createApiRouter(io: SocketIOServer): express.Router {
     }
 
     res.json({ override });
+  });
+
+  // Manager: Branch Deals Management (Master Menu, POS Menu, or Both)
+  router.get('/manager/deals', requireAuth(['manager']), (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!hasPermission(user, 'deals:manage')) {
+      res.status(403).json({ error: 'You do not have permission to manage deals.' });
+      return;
+    }
+    const restId = user.restaurantId!;
+    const branchId = user.branchId!;
+    const deals = db.state.deals.filter(
+      (d) => d.restaurantId === restId && (!d.branchId || d.branchId === branchId)
+    );
+    res.json({ deals });
+  });
+
+  router.post('/manager/deals', requireAuth(['manager']), (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!hasPermission(user, 'deals:manage')) {
+      res.status(403).json({ error: 'You do not have permission to create deals.' });
+      return;
+    }
+    const restId = user.restaurantId!;
+    const branchId = user.branchId!;
+    const restaurant = db.state.restaurants.find((r) => r.id === restId && !r.archived);
+    const branch = db.state.branches.find((b) => b.id === branchId && b.restaurantId === restId);
+    if (!restaurant || !branch) {
+      res.status(404).json({ error: 'Restaurant or branch not found.' });
+      return;
+    }
+    const parsed = dealPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid deal data.' });
+      return;
+    }
+    const data = parsed.data;
+    const posEnabled = isBranchPosEnabled(restaurant, branch);
+    if ((data.target === 'pos' || data.target === 'both') && !posEnabled) {
+      res.status(403).json({
+        error: 'POS module is disabled for this branch. Choose Master Menu only or enable POS first.',
+      });
+      return;
+    }
+    if (data.startDate && data.endDate && data.endDate.slice(0, 10) < data.startDate.slice(0, 10)) {
+      res.status(400).json({ error: 'End date cannot be earlier than start date.' });
+      return;
+    }
+    if (data.imageUrl && !isValidTenantMenuImage(restId, data.imageUrl)) {
+      res.status(400).json({ error: 'Invalid uploaded image reference for this restaurant.' });
+      return;
+    }
+    if (
+      data.categoryId &&
+      !db.state.categories.some((c) => c.id === data.categoryId && c.restaurantId === restId)
+    ) {
+      res.status(400).json({ error: 'Selected Master Menu category does not belong to your restaurant.' });
+      return;
+    }
+    if (
+      data.posCategoryId &&
+      !db.state.posCategories.some((c) => c.id === data.posCategoryId && c.restaurantId === restId)
+    ) {
+      res.status(400).json({ error: 'Selected POS Menu category does not belong to your restaurant.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (data.id) {
+      const existing = db.state.deals.find((d) => d.id === data.id && d.restaurantId === restId);
+      if (!existing) {
+        res.status(404).json({ error: 'Deal not found.' });
+        return;
+      }
+      if (!existing.branchId || existing.branchId !== branchId) {
+        res.status(403).json({
+          error: 'You can only edit deals created for your own branch.',
+        });
+        return;
+      }
+      const prevImageUrl = existing.imageUrl;
+      existing.target = data.target;
+      existing.title = data.title;
+      existing.description = data.description;
+      existing.price = Math.round(data.price);
+      existing.originalPrice =
+        data.originalPrice !== undefined ? Math.round(data.originalPrice) : undefined;
+      existing.imageUrl = data.imageUrl || undefined;
+      existing.categoryId = data.categoryId || undefined;
+      existing.posCategoryId = data.posCategoryId || undefined;
+      existing.items = data.items;
+      existing.active = data.active;
+      existing.startDate = data.startDate || undefined;
+      existing.endDate = data.endDate || undefined;
+      existing.updatedAt = nowIso;
+      syncDealLinkedItems(existing, restId);
+      if (prevImageUrl && prevImageUrl !== existing.imageUrl) {
+        safeDeleteDealImageIfUnused(prevImageUrl, existing.id);
+      }
+      db.save();
+      db.appendLog({
+        userId: user.id,
+        userName: user.name,
+        role: 'manager',
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        branchId: branch.id,
+        branchName: branch.name,
+        action: 'DEAL_UPDATED',
+        newValue: `${existing.title} (${existing.target}, PKR ${existing.price}, ${existing.active ? 'active' : 'inactive'})`,
+        ipAddress: getClientIp(req),
+      });
+      io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+      io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
+      res.json({ deal: existing });
+      return;
+    }
+
+    const newDeal: Deal = {
+      id: generateId('deal'),
+      restaurantId: restId,
+      branchId,
+      target: data.target,
+      title: data.title,
+      description: data.description,
+      price: Math.round(data.price),
+      originalPrice:
+        data.originalPrice !== undefined ? Math.round(data.originalPrice) : undefined,
+      imageUrl: data.imageUrl || undefined,
+      categoryId: data.categoryId || undefined,
+      posCategoryId: data.posCategoryId || undefined,
+      items: data.items,
+      active: data.active,
+      startDate: data.startDate || undefined,
+      endDate: data.endDate || undefined,
+      createdByUserId: user.id,
+      createdByName: user.name,
+      createdByRole: 'manager',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    db.state.deals.push(newDeal);
+    syncDealLinkedItems(newDeal, restId);
+    db.save();
+    db.appendLog({
+      userId: user.id,
+      userName: user.name,
+      role: 'manager',
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      branchId: branch.id,
+      branchName: branch.name,
+      action: 'DEAL_CREATED',
+      newValue: `${newDeal.title} (${newDeal.target}, PKR ${newDeal.price})`,
+      ipAddress: getClientIp(req),
+    });
+    io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+    io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
+    res.status(201).json({ deal: newDeal });
+  });
+
+  router.patch('/manager/deals/:id', requireAuth(['manager']), (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!hasPermission(user, 'deals:manage')) {
+      res.status(403).json({ error: 'You do not have permission to update deals.' });
+      return;
+    }
+    const restId = user.restaurantId!;
+    const branchId = user.branchId!;
+    const existing = db.state.deals.find(
+      (d) => d.id === req.params.id && d.restaurantId === restId
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Deal not found.' });
+      return;
+    }
+    if (!existing.branchId || existing.branchId !== branchId) {
+      res.status(403).json({ error: 'You can only update deals created for your own branch.' });
+      return;
+    }
+    const restaurant = db.state.restaurants.find((r) => r.id === restId && !r.archived);
+    const branch = db.state.branches.find((b) => b.id === branchId && b.restaurantId === restId);
+    if (!restaurant || !branch) {
+      res.status(404).json({ error: 'Restaurant or branch not found.' });
+      return;
+    }
+    const parsed = dealPayloadSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid deal update.' });
+      return;
+    }
+    const patch = parsed.data;
+    const nextTarget = patch.target ?? existing.target ?? 'both';
+    if ((nextTarget === 'pos' || nextTarget === 'both') && !isBranchPosEnabled(restaurant, branch)) {
+      res.status(403).json({
+        error: 'POS module is disabled for this branch. Choose Master Menu only or enable POS first.',
+      });
+      return;
+    }
+    const nextStart = patch.startDate !== undefined ? patch.startDate || undefined : existing.startDate;
+    const nextEnd = patch.endDate !== undefined ? patch.endDate || undefined : existing.endDate;
+    if (nextStart && nextEnd && nextEnd.slice(0, 10) < nextStart.slice(0, 10)) {
+      res.status(400).json({ error: 'End date cannot be earlier than start date.' });
+      return;
+    }
+    if (patch.imageUrl && !isValidTenantMenuImage(restId, patch.imageUrl)) {
+      res.status(400).json({ error: 'Invalid uploaded image reference for this restaurant.' });
+      return;
+    }
+    const prevImageUrl = existing.imageUrl;
+    if (patch.target !== undefined) existing.target = patch.target;
+    if (patch.title !== undefined) existing.title = patch.title;
+    if (patch.description !== undefined) existing.description = patch.description;
+    if (patch.price !== undefined) existing.price = Math.round(patch.price);
+    if (patch.originalPrice !== undefined) {
+      existing.originalPrice = Math.round(patch.originalPrice);
+    }
+    if (patch.imageUrl !== undefined) existing.imageUrl = patch.imageUrl || undefined;
+    if (patch.categoryId !== undefined) existing.categoryId = patch.categoryId || undefined;
+    if (patch.posCategoryId !== undefined) existing.posCategoryId = patch.posCategoryId || undefined;
+    if (patch.items !== undefined) existing.items = patch.items;
+    if (patch.active !== undefined) existing.active = patch.active;
+    existing.startDate = nextStart;
+    existing.endDate = nextEnd;
+    existing.updatedAt = new Date().toISOString();
+
+    syncDealLinkedItems(existing, restId);
+    if (prevImageUrl && prevImageUrl !== existing.imageUrl) {
+      safeDeleteDealImageIfUnused(prevImageUrl, existing.id);
+    }
+    db.save();
+    db.appendLog({
+      userId: user.id,
+      userName: user.name,
+      role: 'manager',
+      restaurantId: restaurant.id,
+      restaurantName: restaurant.name,
+      branchId: branch.id,
+      branchName: branch.name,
+      action: 'DEAL_UPDATED',
+      newValue: `${existing.title} (${existing.target || 'both'}, PKR ${existing.price}, ${existing.active ? 'active' : 'inactive'})`,
+      ipAddress: getClientIp(req),
+    });
+    io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+    io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
+    res.json({ deal: existing });
+  });
+
+  router.delete('/manager/deals/:id', requireAuth(['manager']), (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!hasPermission(user, 'deals:manage')) {
+      res.status(403).json({ error: 'You do not have permission to delete deals.' });
+      return;
+    }
+    const restId = user.restaurantId!;
+    const branchId = user.branchId!;
+    const idx = db.state.deals.findIndex(
+      (d) => d.id === req.params.id && d.restaurantId === restId
+    );
+    if (idx === -1) {
+      res.status(404).json({ error: 'Deal not found.' });
+      return;
+    }
+    const targetDeal = db.state.deals[idx];
+    if (!targetDeal.branchId || targetDeal.branchId !== branchId) {
+      res.status(403).json({ error: 'You can only delete deals created for your own branch.' });
+      return;
+    }
+    const [removed] = db.state.deals.splice(idx, 1);
+    removeDealLinkedItems(removed, restId);
+    db.save();
+    const rest = db.state.restaurants.find((r) => r.id === restId);
+    const br = db.state.branches.find((b) => b.id === branchId);
+    db.appendLog({
+      userId: user.id,
+      userName: user.name,
+      role: 'manager',
+      restaurantId: rest?.id,
+      restaurantName: rest?.name,
+      branchId: br?.id,
+      branchName: br?.name,
+      action: 'DEAL_DELETED',
+      oldValue: `${removed.title} (${removed.target || 'both'})`,
+      ipAddress: getClientIp(req),
+    });
+    io.to(`restaurant:${restId}`).emit('pos:menu_updated', { restaurantId: restId });
+    io.to(`restaurant:${restId}`).emit('deals:updated', { restaurantId: restId });
+    res.json({ ok: true });
   });
 
   router.patch('/manager/branch-controls', requireAuth(['manager']), (req: AuthedRequest, res) => {
