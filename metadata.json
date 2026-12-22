@@ -1,0 +1,6 @@
+{
+  "name": "DineGrid — Multi-Tenant Restaurant Ordering Platform",
+  "description": "Multi-tenant restaurant online ordering platform with Super Admin console, Boss panel, Manager panel, real-time Socket.IO order dispatch, and branded customer storefronts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

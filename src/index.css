@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-body: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Shared Console Theme Tokens — Reztro Light/Orange Editorial Workspace */
+    --console-accent: #FF5E00;
+    --console-accent-hover: #FF7A2E;
+    --console-accent-soft: #FFF1E8;
+    --console-accent-border: #FFD7BF;
+    --console-accent-glow: rgba(255, 94, 0, 0.24);
+    --console-accent-glow-strong: rgba(255, 94, 0, 0.36);
+    --console-bg: #F8F7F5;
+    --console-surface: #FFFFFF;
+    --console-sub-surface: #FAF8F5;
+    --console-sidebar: #FFFFFF;
+    --console-glass: #FFFFFF;
+    --console-glass-hover: #F5F2EE;
+    --console-glass-border: #ECE9E4;
+    --console-text: #18181B;
+    --console-muted: #71717A;
+    --console-divider: #EFECE7;
+    --console-overlay: rgba(24, 24, 27, 0.48);
+    --console-card-radius: 22px;
+    --console-card-radius-sm: 18px;
+    --console-color-scheme: light;
+
+    /* Crisp Light-Theme Status Tokens */
+    --console-success-soft: #ECFDF5;
+    --console-success-border: #A7F3D0;
+    --console-success-text: #047857;
+    --console-success-solid: #16A34A;
+    --console-success-solid-hover: #15803D;
+    --console-warning-soft: #FFFBEB;
+    --console-warning-border: #FDE68A;
+    --console-warning-text: #B45309;
+    --console-warning-solid: #D97706;
+    --console-warning-solid-hover: #B45309;
+    --console-danger-soft: #FEF2F2;
+    --console-danger-soft-hover: #FEE2E2;
+    --console-danger-border: #FECACA;
+    --console-danger-text: #B91C1C;
+    --console-danger-solid: #DC2626;
+    --console-danger-solid-hover: #B91C1C;
+  }
+
+  body {
+    font-family: var(--font-body);
+    color: #18181B;
+    background-color: #F8F7F5;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.console-theme {
+  background-color: var(--console-bg);
+  color: var(--console-text);
+  color-scheme: var(--console-color-scheme, light);
+}
+
+.console-theme select option {
+  background-color: var(--console-surface);
+  color: var(--console-text);
+}
+
+.console-theme input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']):focus,
+.console-theme select:focus,
+.console-theme textarea:focus {
+  outline: none;
+  border-color: var(--console-accent);
+  box-shadow: 0 0 0 3px var(--console-accent-soft);
+}
+
+.console-theme input[type='checkbox'],
+.console-theme input[type='radio'] {
+  accent-color: var(--console-accent);
+}
+
+.console-login-scope input::placeholder {
+  color: var(--login-muted);
+  opacity: 0.78;
+}
+
+.console-login-scope input:focus {
+  border-color: var(--login-accent) !important;
+  box-shadow: 0 0 0 3px var(--login-accent-soft) !important;
+}
+
+.console-ambient-corner {
+  background: radial-gradient(
+    circle at top right,
+    rgba(255, 94, 0, 0.06) 0%,
+    rgba(255, 94, 0, 0.02) 38%,
+    transparent 70%
+  );
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .print-area,
+  .print-area * {
+    visibility: visible;
+  }
+  .print-area {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100%;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .print-a4 {
+    width: 100% !important;
+    max-width: 186mm !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    font-size: 11px !important;
+    line-height: 1.45 !important;
+  }
+  .print-thermal {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    padding: 4mm !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+  .print-page-break {
+    page-break-after: always;
+    break-after: page;
+  }
+}
